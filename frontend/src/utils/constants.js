@@ -38,11 +38,12 @@ export const ACTIVE_NETWORK = 'sepolia';
 export const NETWORK = NETWORKS[ACTIVE_NETWORK];
 
 // --- Payment Config ---
-export const USDC_DECIMALS = 6;
-export const ENTRY_FEE = 100000n; // 0.10 USDC (6 decimals)
+export const USDC_DECIMALS = ACTIVE_NETWORK === 'baseSepolia' ? 6 : 18;
+export const ENTRY_FEE = USDC_DECIMALS === 6 ? 100000n : 100000000000000000n; // 0.10 USDC (6 dec) or 0.10 cUSD (18 dec)
 export const ENTRY_FEE_DISPLAY = '0.10';
-export const LIVES_REFILL_FEE = 50000n; // 0.05 USDC (6 decimals)
+export const LIVES_REFILL_FEE = USDC_DECIMALS === 6 ? 50000n : 50000000000000000n; // 0.05 USDC (6 dec) or 0.05 cUSD (18 dec)
 export const LIVES_REFILL_FEE_DISPLAY = '0.05';
+
 export const PLATFORM_CUT = 0.15; // 15%
 
 // --- ERC-20 ABI (minimal) ---

@@ -161,4 +161,69 @@ export class PaymentService {
     const smallestUnits = Math.floor(netUsdc * 10 ** USDC_DECIMALS);
     return BigInt(smallestUnits);
   }
+
+  /**
+   * Verify an on-chain transfer transaction receipt.
+   *
+   * @param {string} txHash
+   * @param {string} expectedFrom
+   * @param {bigint} expectedValue
+   */
+  async verifyTransferTx(txHash, expectedFrom, expectedValue) {
+    if (process.env.MOCK_BLOCKCHAIN === 'true') {
+      console.log(`[MOCK MODE] Simulating validation of tx ${txHash}`);
+      return true;
+    }
+
+    try {
+      const receipt = await this.publicClient.getTransactionReceipt({ hash: txHash });
+      if (!receipt || receipt.status !== 'success') {
+        throw new Error('Transaction failed or not found');
+      }
+
+      const tx = await this.publicClient.getTransaction({ hash: txHash });
+      if (!tx) {
+        throw new Error('Transaction details not found');
+      }
+
+      // Check sender matches expectedFrom (case-insensitive)
+      if (tx.from.toLowerCase() !== expectedFrom.toLowerCase()) {
+        throw new Error(`Sender mismatch: expected ${expectedFrom}, got ${tx.from}`);
+      }
+
+      // Verify it was sent to the stablecoin contract address
+      if (tx.to.toLowerCase() !== this.usdcAddress.toLowerCase()) {
+        throw new Error(`Recipient mismatch: expected stablecoin contract ${this.usdcAddress}, got ${tx.to}`);
+      }
+
+      // Decode transaction input (transfer(address,uint256))
+      // Transfer function selector: 0xa9059cbb
+      if (!tx.input.startsWith('0xa9059cbb')) {
+        throw new Error('Transaction input is not an ERC-20 transfer call');
+      }
+
+      // Input has 4 bytes method + 32 bytes recipient + 32 bytes value
+      // Recipient is from byte 16 to 36 (hex chars 34 to 74)
+      const recipientHex = '0x' + tx.input.slice(34, 74);
+      // Value is from byte 36 to 68 (hex chars 74 to 138)
+      const valueHex = '0x' + tx.input.slice(74, 138);
+      const value = BigInt(valueHex);
+
+      // Check recipient matches treasury address
+      if (recipientHex.toLowerCase() !== this.treasuryAddress.toLowerCase()) {
+        throw new Error(`Treasury recipient mismatch: expected ${this.treasuryAddress}, got ${recipientHex}`);
+      }
+
+      // Check value matches expected value
+      if (value !== expectedValue) {
+        throw new Error(`Value mismatch: expected ${expectedValue.toString()}, got ${value.toString()}`);
+      }
+
+      return true;
+    } catch (err) {
+      console.error(`❌ Transaction verification failed for ${txHash}:`, err.message);
+      throw new Error(`Transaction verification failed: ${err.message}`);
+    }
+  }
 }
+

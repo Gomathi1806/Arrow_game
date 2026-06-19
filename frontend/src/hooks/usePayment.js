@@ -4,15 +4,15 @@
 // ================================================
 
 import { useState, useCallback } from 'react';
-import { useAccount, useWalletClient } from 'wagmi';
+import { useAccount, useWalletClient, usePublicClient } from 'wagmi';
 import { getWalletClient, switchChain } from '@wagmi/core';
-import { keccak256, encodePacked } from 'viem';
+import { keccak256, encodePacked, encodeFunctionData } from 'viem';
 import {
   NETWORK,
   ENTRY_FEE,
   LIVES_REFILL_FEE,
   TREASURY_ADDRESS,
-  TRANSFER_WITH_AUTHORIZATION_TYPEHASH,
+  ERC20_ABI,
 } from '../utils/constants';
 import { wagmiConfig } from '../wagmiConfig';
 import * as api from '../utils/api';
@@ -29,6 +29,7 @@ function generateNonce() {
 export function usePayment() {
   const { address } = useAccount();
   const { data: walletClient } = useWalletClient({ chainId: NETWORK.chainId });
+  const publicClient = usePublicClient({ chainId: NETWORK.chainId });
   const [isPayingEntry, setIsPayingEntry] = useState(false);
   const [isPayingRefill, setIsPayingRefill] = useState(false);
   const [isClaimingPrize, setIsClaimingPrize] = useState(false);
@@ -184,8 +185,27 @@ export function usePayment() {
       setPaymentError(null);
 
       try {
-        const signatureData = await signTransferAuth(LIVES_REFILL_FEE);
-        const result = await api.refillLives(sessionId, signatureData);
+        const client = await getClient();
+        if (!address) throw new Error('Wallet not connected');
+
+        const data = encodeFunctionData({
+          abi: ERC20_ABI,
+          functionName: 'transfer',
+          args: [TREASURY_ADDRESS, LIVES_REFILL_FEE],
+        });
+
+        const txHash = await client.sendTransaction({
+          account: address,
+          to: NETWORK.usdc,
+          data,
+          feeCurrency: NETWORK.usdc,
+        });
+
+        if (publicClient) {
+          await publicClient.waitForTransactionReceipt({ hash: txHash });
+        }
+
+        const result = await api.refillLives(sessionId, { txHash });
         return result; // { success, lives, txHash }
       } catch (err) {
         console.error('Lives refill payment failed:', err);
@@ -195,7 +215,7 @@ export function usePayment() {
         setIsPayingRefill(false);
       }
     },
-    [signTransferAuth]
+    [getClient, address, publicClient]
   );
 
   /**
@@ -242,8 +262,31 @@ export function usePayment() {
     setPaymentError(null);
 
     try {
-      const signatureData = await signTransferAuth(ENTRY_FEE);
-      const result = await api.buyPass(signatureData);
+      const client = await getClient();
+      if (!address) throw new Error('Wallet not connected');
+
+      const data = encodeFunctionData({
+        abi: ERC20_ABI,
+        functionName: 'transfer',
+        args: [TREASURY_ADDRESS, ENTRY_FEE],
+      });
+
+      const txHash = await client.sendTransaction({
+        account: address,
+        to: NETWORK.usdc,
+        data,
+        feeCurrency: NETWORK.usdc,
+      });
+
+      if (publicClient) {
+        await publicClient.waitForTransactionReceipt({ hash: txHash });
+      }
+
+      const result = await api.buyPass({
+        address,
+        txHash,
+      });
+
       setHasActivePass(true);
       setPassExpiry(result.expiry);
       return result; // { success, txHash, expiry }
@@ -254,7 +297,7 @@ export function usePayment() {
     } finally {
       setIsBuyingPass(false);
     }
-  }, [signTransferAuth]);
+  }, [getClient, address, publicClient]);
 
   return {
     payEntryFee,

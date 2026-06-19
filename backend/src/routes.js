@@ -1,14 +1,7 @@
 import { Router } from 'express';
 import { formatUnits } from 'viem';
 
-/** Entry fee: 0.10 USDC (6 decimals → 100 000 smallest units) */
-const ENTRY_FEE = 100000n;
 
-/** Life-refill fee: 0.05 USDC (6 decimals → 50 000 smallest units) */
-const REFILL_FEE = 50000n;
-
-/** USDC uses 6 decimals */
-const USDC_DECIMALS = 6;
 
 /**
  * Build and return the Express router for all Brain Rush API endpoints.
@@ -18,6 +11,10 @@ const USDC_DECIMALS = 6;
  */
 export function createRoutes(paymentService, sessionStore) {
   const router = Router();
+
+  const isCelo = paymentService.network === 'sepolia' || paymentService.network === 'mainnet';
+  const entryFee = isCelo ? 100000000000000000n : 100000n; // 0.10 cUSD (18 decimals) or 0.10 USDC (6 decimals)
+  const refillFee = isCelo ? 50000000000000000n : 50000n; // 0.05 cUSD (18 decimals) or 0.05 USDC (6 decimals)
 
   // ──────────────────────────────────────
   // GET /free-play-status — check if player has used free play
@@ -45,36 +42,26 @@ export function createRoutes(paymentService, sessionStore) {
   });
 
   // ──────────────────────────────────────
-  // POST /buy-pass — purchase a 24h pass using ERC-3009
+  // POST /buy-pass — purchase a 24h pass using direct transfer
   // ──────────────────────────────────────
   router.post('/buy-pass', async (req, res) => {
     try {
-      const { from, to, value, validAfter, validBefore, nonce, v, r, s } = req.body;
+      const { address, txHash } = req.body;
 
-      if (!from || !to || value === undefined || !nonce || v === undefined || !r || !s) {
-        return res.status(400).json({ error: 'Missing required EIP-3009 signature fields' });
+      if (!address || !txHash) {
+        return res.status(400).json({ error: 'Missing address or txHash' });
       }
 
-      if (sessionStore.isNonceUsed(nonce)) {
-        return res.status(400).json({ error: 'Nonce already used' });
+      if (sessionStore.isNonceUsed(txHash)) {
+        return res.status(400).json({ error: 'Transaction hash already used' });
       }
 
-      if (to.toLowerCase() !== process.env.TREASURY_ADDRESS.toLowerCase()) {
-        return res.status(400).json({ error: 'Invalid recipient — must be treasury address' });
-      }
+      await paymentService.verifyTransferTx(txHash, address, entryFee);
 
-      if (BigInt(value) !== ENTRY_FEE) {
-        return res.status(400).json({ error: `Invalid entry fee — expected ${ENTRY_FEE.toString()}` });
-      }
+      sessionStore.markNonceUsed(txHash);
+      const expiry = sessionStore.grantPass(address);
 
-      const txHash = await paymentService.executeTransferWithAuth({
-        from, to, value, validAfter, validBefore, nonce, v, r, s,
-      });
-
-      sessionStore.markNonceUsed(nonce);
-      const expiry = sessionStore.grantPass(from);
-
-      console.log(`🎫 24h Pass purchased: ${from}, tx ${txHash}`);
+      console.log(`🎫 24h Pass purchased: ${address}, tx ${txHash}`);
       return res.json({ success: true, txHash, expiry });
     } catch (err) {
       console.error('❌ /buy-pass error:', err.message);
@@ -83,57 +70,29 @@ export function createRoutes(paymentService, sessionStore) {
   });
 
   // ──────────────────────────────────────
-  // POST /pay — accept entry fee & start session
+  // POST /pay — accept entry pass validation & start session
   // ──────────────────────────────────────
   router.post('/pay', async (req, res) => {
     try {
-      const { from, to, value, validAfter, validBefore, nonce, v, r, s, difficulty, isFreePlay } = req.body;
+      const { from, difficulty, isFreePlay, txHash } = req.body;
+
+      if (!from || !difficulty) {
+        return res.status(400).json({ error: 'Missing from or difficulty' });
+      }
 
       if (isFreePlay) {
-        if (!from || !difficulty) {
-          return res.status(400).json({ error: 'Missing from or difficulty' });
-        }
-
-        // Testing mode: always allow free play
         const session = sessionStore.createSession(from, difficulty, 'FREE_PLAY');
         console.log(`🎮 New FREE game: session ${session.id} for ${from}`);
         return res.json({ sessionId: session.id, txHash: 'FREE_PLAY' });
       }
 
-      // Validate required fields
-      if (!from || !to || value === undefined || !nonce || v === undefined || !r || !s || !difficulty) {
-        return res.status(400).json({ error: 'Missing required fields' });
+      if (!sessionStore.hasActivePass(from)) {
+        return res.status(403).json({ error: 'Active 24h pass required' });
       }
 
-      // Prevent nonce replay
-      if (sessionStore.isNonceUsed(nonce)) {
-        return res.status(400).json({ error: 'Nonce already used' });
-      }
-
-      // Must pay to our treasury
-      if (to.toLowerCase() !== process.env.TREASURY_ADDRESS.toLowerCase()) {
-        return res.status(400).json({ error: 'Invalid recipient — must be treasury address' });
-      }
-
-      // Must pay the exact entry fee
-      if (BigInt(value) !== ENTRY_FEE) {
-        return res.status(400).json({ error: `Invalid entry fee — expected ${ENTRY_FEE.toString()}` });
-      }
-
-      // Relay the signed transfer on-chain
-      const txHash = await paymentService.executeTransferWithAuth({
-        from, to, value, validAfter, validBefore, nonce, v, r, s,
-      });
-
-      // Record nonce so it can't be replayed
-      sessionStore.markNonceUsed(nonce);
-
-      // Create a game session
-      const session = sessionStore.createSession(from, difficulty, txHash);
-
-      console.log(`🎮 New game: session ${session.id}, tx ${txHash}`);
-
-      return res.json({ sessionId: session.id, txHash });
+      const session = sessionStore.createSession(from, difficulty, txHash || 'PASS_ACTIVE');
+      console.log(`🎮 New game (Pass): session ${session.id} for ${from}`);
+      return res.json({ sessionId: session.id, txHash: txHash || 'PASS_ACTIVE' });
     } catch (err) {
       console.error('❌ /pay error:', err.message);
       return res.status(500).json({ error: 'Payment failed', details: err.message });
@@ -145,10 +104,10 @@ export function createRoutes(paymentService, sessionStore) {
   // ──────────────────────────────────────
   router.post('/lives/refill', async (req, res) => {
     try {
-      const { sessionId, from, to, value, validAfter, validBefore, nonce, v, r, s } = req.body;
+      const { sessionId, txHash } = req.body;
 
-      if (!sessionId) {
-        return res.status(400).json({ error: 'Missing sessionId' });
+      if (!sessionId || !txHash) {
+        return res.status(400).json({ error: 'Missing sessionId or txHash' });
       }
 
       const session = sessionStore.getSession(sessionId);
@@ -162,21 +121,13 @@ export function createRoutes(paymentService, sessionStore) {
         return res.status(400).json({ error: 'Lives already refilled for this session' });
       }
 
-      // Prevent nonce replay
-      if (sessionStore.isNonceUsed(nonce)) {
-        return res.status(400).json({ error: 'Nonce already used' });
+      if (sessionStore.isNonceUsed(txHash)) {
+        return res.status(400).json({ error: 'Transaction hash already used' });
       }
 
-      // Must pay exact refill fee
-      if (BigInt(value) !== REFILL_FEE) {
-        return res.status(400).json({ error: `Invalid refill fee — expected ${REFILL_FEE.toString()}` });
-      }
+      await paymentService.verifyTransferTx(txHash, session.player, refillFee);
 
-      const txHash = await paymentService.executeTransferWithAuth({
-        from, to, value, validAfter, validBefore, nonce, v, r, s,
-      });
-
-      sessionStore.markNonceUsed(nonce);
+      sessionStore.markNonceUsed(txHash);
 
       sessionStore.updateSession(sessionId, { lives: 3, refilled: true });
 
