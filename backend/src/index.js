@@ -21,8 +21,12 @@ const sessionStore = new SessionStore();
 
 app.use('/api', createRoutes(paymentService, sessionStore));
 
-app.listen(PORT, () => {
-  console.log(`🧠 Brain Rush backend running on port ${PORT}`);
-  console.log(`📡 Network: ${network}`);
-  console.log(`💰 Treasury: ${process.env.TREASURY_ADDRESS}`);
-});
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`🧠 Brain Rush backend running on port ${PORT}`);
+    console.log(`📡 Network: ${network}`);
+    console.log(`💰 Treasury: ${process.env.TREASURY_ADDRESS}`);
+  });
+}
+
+export default app;

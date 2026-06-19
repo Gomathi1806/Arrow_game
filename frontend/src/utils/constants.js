@@ -141,8 +141,8 @@ export const INITIAL_LIVES = 3;
 export const STREAK_THRESHOLD = 3; // 3+ correct for 2× multiplier
 export const STREAK_MULTIPLIER = 2;
 
-// --- API Config ---
-export const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
+export const API_BASE_URL = import.meta.env.VITE_API_URL || 
+  (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3001');
 
 // --- Treasury Address ---
 export const TREASURY_ADDRESS = import.meta.env.VITE_TREASURY_ADDRESS || '0xYOUR_TREASURY_ADDRESS';
